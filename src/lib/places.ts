@@ -1,9 +1,10 @@
 /**
  * Place resolution for search: "Little River Canyon", "Fort Payne", "near Helen GA"…
  * 1) Curated gazetteer of Southeast destinations (fast, offline, tuned radii).
- * 2) Nominatim (OpenStreetMap) fallback for anything else — free, needs a UA,
- *    ≤1 req/s. Cached 24h at the edge, US-only.
+ * 2) The shared address lookup for anything else (place-lookup.ts), US-only.
  */
+
+import { findPlace } from "./place-lookup";
 
 export type Place = {
   slug: string;
@@ -135,45 +136,17 @@ export function matchGazetteer(query: string): Place | null {
   return best ? { ...best.p, source: "gazetteer" } : null;
 }
 
-const NOMINATIM_UA = "ImmerseCampPlanner/1.0 (nature immersion; hello@unitedundergod.org)";
-
-/** Geocode with Nominatim (US only). Cached 24h. Returns null on any failure. */
+/** Ask the shared address lookup (US only). Returns null on any failure. */
 export async function geocodeNominatim(query: string): Promise<Place | null> {
   const q = query.trim().slice(0, 100);
   if (q.length < 3) return null;
   try {
-    const sp = new URLSearchParams({
-      q,
-      format: "jsonv2",
-      limit: "1",
-      countrycodes: "us",
-      addressdetails: "1",
-    });
-    const res = await fetch(`https://nominatim.openstreetmap.org/search?${sp}`, {
-      headers: { "user-agent": NOMINATIM_UA, accept: "application/json" },
-      next: { revalidate: 86400 },
-    });
-    if (!res.ok) return null;
-    const rows = (await res.json()) as Array<{
-      lat: string;
-      lon: string;
-      display_name?: string;
-      name?: string;
-      type?: string;
-      addresstype?: string;
-      address?: { state?: string; ["ISO3166-2-lvl4"]?: string };
-    }>;
-    const r = rows?.[0];
+    const r = await findPlace("immerse", { q });
     if (!r) return null;
-    const lat = Number(r.lat);
-    const lng = Number(r.lon);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-    const iso = r.address?.["ISO3166-2-lvl4"] || "";
-    const state = iso.startsWith("US-") ? iso.slice(3) : "";
-    const kind = (r.addresstype || r.type || "").toLowerCase();
+    const { lat, lng, state } = r;
     // Cities/towns → moderate radius; parks/natural features → tighter
-    const radiusMiles = ["city", "town", "county", "state"].includes(kind) ? 40 : 30;
-    const label = r.name || (r.display_name || q).split(",")[0];
+    const radiusMiles = r.kind === "town" || r.kind === "zip" ? 40 : 30;
+    const label = r.name;
     return {
       slug: `osm-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "")}`,
       name: state ? `${label}, ${state}` : label,
